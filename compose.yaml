@@ -1,0 +1,45 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: rotacerta
+      POSTGRES_USER: rotacerta
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?configure POSTGRES_PASSWORD no .env}
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rotacerta"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    image: rotacerta-backend
+    build:
+      context: ./backend
+      target: api
+    environment:
+      DATABASE_URL: postgresql://rotacerta:${POSTGRES_PASSWORD}@db/rotacerta
+    depends_on:
+      db:
+        condition: service_healthy
+  collector:
+    image: rotacerta-collector
+    build:
+      context: ./backend
+      target: collector
+    command: ["python", "-u", "collector.py"]
+    env_file: ${PORTAL_ENV_FILE:-.env}
+    environment:
+      DATABASE_URL: postgresql://rotacerta:${POSTGRES_PASSWORD}@db/rotacerta
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    build: ./frontend
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:8080:80"
+volumes:
+  data:
