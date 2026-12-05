@@ -1,0 +1,28 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: rotacerta
+      POSTGRES_USER: rotacerta
+      POSTGRES_HOST_AUTH_METHOD: trust
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "rotacerta", "-d", "rotacerta"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  tests:
+    image: rotacerta-collector
+    build:
+      context: ./backend
+      target: collector
+    environment:
+      TEST_DATABASE_URL: postgresql://rotacerta@db/rotacerta
+      PYTHONPATH: /app
+    volumes:
+      - ./backend/tests:/tests:ro
+    command: ["python", "/tests/test_collector.py", "-v"]

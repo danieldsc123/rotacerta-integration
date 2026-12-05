@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
+run_tests() (
+  local_project="rotacerta-test-$$"
+  compose_test=(docker compose -f compose.test.yaml -p "$local_project")
+  trap '"${compose_test[@]}" down --timeout 5' EXIT
+  "${compose_test[@]}" up -d --wait db
+  "${compose_test[@]}" run --rm --build --no-deps tests
+)
+
+start() {
+  if [[ ! -f .env ]]; then
+    cp -n .env.example .env
+    printf '%s\n' 'Preencha PORTAL_USER e PORTAL_PASSWORD no .env e execute o comando novamente.' >&2
+    return 1
+  fi
+  docker compose up -d --build --wait
+  docker compose ps
+  printf '\n%s\n' 'Interface em http://localhost:8080. Ctrl+C fecha apenas os logs.'
+  docker compose logs --tail 30 -f collector
+}
+
+case "${1:-start}" in
+  start) start ;;
+  test) run_tests ;;
+  --test) run_tests; start ;;
+  *) printf 'Uso: %s [start|test|--test]\n' "$0" >&2; exit 2 ;;
+esac

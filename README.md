@@ -4,21 +4,17 @@ Aplicação local de consulta de entregas. O coletor lê o portal com a conta do
 
 ## Executar
 
-Requer Docker com Compose v2 e acesso ao portal. Execute os comandos na pasta que contém `compose.yaml`. Se o arquivo `.env` ainda não existir, crie-o com o comando abaixo.
+Requer Docker com Compose v2 e acesso ao portal. Na raiz do repositório, execute:
 
 ```sh
-test -f .env || cp .env.example .env
+./rotacerta
 ```
 
-Preencha `PORTAL_USER` e `PORTAL_PASSWORD` em `.env`. O valor de exemplo de `POSTGRES_PASSWORD` serve para o banco local isolado. Se o formulário usar outros campos, ajuste os seletores. Em seguida, suba os serviços.
+Se o `.env` estiver ausente, o comando cria uma cópia do exemplo. Preencha `PORTAL_USER` e `PORTAL_PASSWORD` no arquivo e rode o comando novamente. Se você estiver em outra pasta, pode chamar o script pelo caminho completo.
 
-```sh
-docker compose up -d --build
-docker compose ps
-docker compose logs --tail 30 -f collector
-```
+O comando compila e sobe os serviços em segundo plano, mostra o estado dos contêineres e acompanha os logs do coletor. Abra http://localhost:8080. Use Ctrl+C para sair dos logs. Os serviços continuam rodando, e a base é mantida em um volume persistente.
 
-Abra http://localhost:8080. Use Ctrl+C para sair do acompanhamento dos logs. Os serviços continuam rodando em segundo plano. A base está em um volume persistente. A interface consulta somente a API local e continua disponível com os dados já gravados quando o portal falha.
+Para executar os testes antes de iniciar a aplicação, use `./rotacerta --test`.
 
 ## Investigação do portal
 
@@ -53,15 +49,10 @@ Com cerca de 1.700 entregas e uma consulta de detalhe por entrega, a pausa padr�
 
 ## Teste de regressão
 
-O teste usa um portal fictício e tabelas temporárias no PostgreSQL. Ele verifica que a interrupção da segunda página preserva entregas já gravadas, que a retomada evita baixar detalhes já atualizados e que a próxima sincronização atualiza a entrega e seu histórico sem duplicar o código. Execute na raiz do repositório após configurar o arquivo `.env`.
+O teste simula uma interrupção no portal e verifica a retomada, a atualização do histórico e a ausência de duplicatas. Ele roda em um PostgreSQL temporário, sem usar a base da aplicação ou as credenciais do RotaCerta.
 
 ```sh
-docker compose -p rotacerta-teste up -d --wait db
-docker compose -p rotacerta-teste run --rm --build --no-deps \
-  -e TEST_DATABASE_URL=postgresql://rotacerta@db/rotacerta \
-  -e PYTHONPATH=/app -v "$PWD/backend/tests:/tests:ro" \
-  collector python /tests/test_collector.py -v
-docker compose -p rotacerta-teste down
+./rotacerta test
 ```
 
 ## Roteiro para a defesa
