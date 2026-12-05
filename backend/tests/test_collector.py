@@ -8,6 +8,7 @@ from collector import LIST_PATH, PortalError, sync
 
 
 class FakePortal:
+    """Simula um portal paginado que pode falhar ao carregar a segunda página."""
     code = "RC TESTE"
     date = "2026-01-01T12:00:00-03:00"
     status = "coletada"
@@ -44,6 +45,7 @@ class FakePortal:
 
 class SyncTest(unittest.TestCase):
     def test_interruption_resume_and_update(self):
+        """Verifica a retomada sem duplicatas e a atualização do histórico."""
         portal = FakePortal()
         with psycopg.connect(
             os.environ["TEST_DATABASE_URL"], password=os.getenv("POSTGRES_PASSWORD"), autocommit=True,

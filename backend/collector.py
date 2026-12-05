@@ -19,10 +19,12 @@ valor_mercadoria valor_frete status previsao_entrega entregue_em criado_em atual
 
 
 class PortalError(Exception):
+    """Representa uma falha de comunicação ou de contrato com o portal."""
     pass
 
 
 class Portal:
+    """Mantém a sessão do portal em memória e controla o ritmo das consultas."""
     def __init__(self, browser):
         self.browser = browser
         self.base = os.environ["PORTAL_URL"].rstrip("/")
@@ -32,6 +34,7 @@ class Portal:
         self.interval = max(0.2, float(os.getenv("REQUEST_INTERVAL", "1")))
 
     def login(self):
+        """Obtém a sessão pela interface de login e captura o cabeçalho autenticado."""
         if self.context:
             self.context.close()
         self.headers = {}
@@ -55,6 +58,11 @@ class Portal:
             raise PortalError("Login não produziu uma consulta autenticada de entregas")
 
     def get(self, path, params=None):
+        """Consulta o portal com limite de tentativas e espera progressiva.
+
+        Após uma resposta 401, permite um novo login. Para falhas transitórias,
+        repete a mesma consulta e respeita o Retry-After quando informado.
+        """
         renewed = False
         for attempt in range(5):
             if not self.headers:
@@ -94,6 +102,7 @@ class Portal:
 
 
 def retry_delay(value):
+    """Converte o Retry-After em segundos de espera, a partir de uma duração ou data HTTP."""
     if not value:
         return None
     try:
@@ -114,6 +123,11 @@ def timestamp(value):
 
 
 def details_for(raw):
+    """Seleciona os campos da entrega e normaliza o histórico para armazenamento.
+
+    Usa o campo de data configurado ou identifica o único timestamp ISO
+    presente em cada ocorrência. Um resultado ambíguo interrompe a gravação.
+    """
     details = {field: raw.get(field) for field in DETAIL_FIELDS}
     for field, keys in (("destinatario", ("nome", "cidade", "uf")), ("origem", ("cidade", "uf"))):
         details[field] = {key: raw[field].get(key) for key in keys}
@@ -143,6 +157,12 @@ def details_for(raw):
 
 
 def sync(conn, portal):
+    """Percorre a listagem e grava a versão mais recente de cada entrega.
+
+    Após a carga inicial, consulta as mudanças com uma sobreposição de tempo.
+    O checkpoint só avança depois de todas as páginas. Se o ciclo for
+    interrompido, as entregas já gravadas permanecem disponíveis para consulta.
+    """
     row = conn.execute("SELECT checkpoint FROM sync_state").fetchone()
     checkpoint = row[0] if row else None
     zone = ZoneInfo(os.getenv("PORTAL_ZONE", "America/Sao_Paulo"))
@@ -212,6 +232,7 @@ def sync(conn, portal):
 
 
 def main():
+    """Executa ciclos periódicos e usa uma trava no banco para evitar coletores concorrentes."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not os.getenv("PORTAL_USER") or not os.getenv("PORTAL_PASSWORD"):
         LOG.error("Preencha PORTAL_USER e PORTAL_PASSWORD no arquivo .env")

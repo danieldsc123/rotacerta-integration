@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 590" role="img" aria-labelledby="title desc">
+  <title id="title">Fluxograma da integração RotaCerta</title>
+  <desc id="desc">O coletor consulta o RotaCerta e grava no PostgreSQL. O navegador consulta o banco pela API local. Em caso de falha no portal, o coletor espera e tenta novamente, e a consulta aos dados gravados continua disponível.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#2c586a"/>
+    </marker>
+    <style>
+      text{font-family:system-ui,sans-serif;fill:#153444}
+      .node{fill:#fff;stroke:#6e919b;stroke-width:1.5}
+      .heading{font-size:21px;font-weight:700}
+      .body{font-size:16px}
+      .caption{font-size:14px;fill:#315563}
+      .line{fill:none;stroke:#2c586a;stroke-width:2;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1040" height="590" rx="20" fill="#f3f7f8"/>
+  <text x="36" y="58" font-size="32" font-weight="700">Integração RotaCerta</text>
+
+  <text x="36" y="105" class="caption" font-weight="700">COLETA E ARMAZENAMENTO</text>
+  <rect class="node" x="36" y="122" width="242" height="125" rx="12"/>
+  <text x="54" y="157" class="heading">Portal RotaCerta</text>
+  <text x="54" y="187" class="body">Site de origem</text>
+  <text x="54" y="213" class="body">Lista e detalhes das entregas</text>
+  <path class="line" d="M278 184H386"/>
+  <text x="332" y="173" class="caption" text-anchor="middle">entregas</text>
+
+  <rect class="node" x="386" y="122" width="268" height="125" rx="12"/>
+  <text x="404" y="157" class="heading">Coletor Python</text>
+  <text x="404" y="187" class="body">Login com Playwright</text>
+  <text x="404" y="213" class="body">Carga inicial e incremental</text>
+  <path class="line" d="M654 184H762"/>
+  <text x="708" y="173" class="caption" text-anchor="middle">grava</text>
+
+  <rect x="762" y="122" width="242" height="125" rx="12" fill="#e4f3ee" stroke="#43766b" stroke-width="1.5"/>
+  <text x="780" y="157" class="heading">PostgreSQL</text>
+  <text x="780" y="187" class="body">Uma linha por rastreio</text>
+  <text x="780" y="213" class="body">Ocorrências e checkpoint</text>
+
+  <path class="line" d="M520 247V286" stroke-dasharray="5 4"/>
+  <rect x="386" y="286" width="358" height="77" rx="12" fill="#fff2db" stroke="#9a793e"/>
+  <text x="404" y="315" font-size="17" font-weight="700">Se o portal falhar</text>
+  <text x="404" y="342" class="body">O coletor espera e repete a consulta.</text>
+
+  <text x="36" y="413" class="caption" font-weight="700">CONSULTA NA APLICAÇÃO LOCAL</text>
+  <path class="line" d="M883 247V490H654"/>
+  <text x="895" y="412" class="caption">dados salvos</text>
+  <rect class="node" x="386" y="430" width="268" height="122" rx="12"/>
+  <text x="404" y="466" class="heading">FastAPI</text>
+  <text x="404" y="496" class="body">Lê o banco local</text>
+  <text x="404" y="522" class="body">Retorna lista ou detalhe</text>
+
+  <path class="line" d="M386 490H278"/>
+  <text x="332" y="478" class="caption" text-anchor="middle">via Nginx</text>
+  <rect class="node" x="36" y="430" width="242" height="122" rx="12"/>
+  <text x="54" y="466" class="heading">React + TypeScript</text>
+  <text x="54" y="496" class="body">Lista, filtro e paginação</text>
+  <text x="54" y="522" class="body">Detalhe e histórico</text>
+</svg>

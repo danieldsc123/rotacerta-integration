@@ -8,6 +8,7 @@ app = FastAPI()
 
 @app.get("/api/entregas")
 def deliveries(pagina: int = Query(1, ge=1, le=1_000_000), status: str | None = None):
+    """Lista entregas da base local com paginação e filtro opcional por status."""
     with psycopg.connect(os.environ["DATABASE_URL"], password=os.getenv("POSTGRES_PASSWORD")) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         where = " WHERE status = %s" if status else ""
@@ -30,6 +31,7 @@ def deliveries(pagina: int = Query(1, ge=1, le=1_000_000), status: str | None = 
 
 @app.get("/api/entregas/{codigo}")
 def detail(codigo: str):
+    """Retorna o detalhe e o histórico de ocorrências pelo código de rastreio."""
     with psycopg.connect(os.environ["DATABASE_URL"], password=os.getenv("POSTGRES_PASSWORD")) as conn:
         row = conn.execute(
             "SELECT details FROM deliveries WHERE tracking_code = %s", (codigo,)
