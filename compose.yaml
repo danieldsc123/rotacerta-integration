@@ -19,11 +19,14 @@ services:
       context: ./backend
       target: api
     environment:
-      DATABASE_URL: postgresql://rotacerta:${POSTGRES_PASSWORD}@db/rotacerta
+      DATABASE_URL: postgresql://rotacerta@db/rotacerta
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?configure POSTGRES_PASSWORD no .env}
     depends_on:
       db:
         condition: service_healthy
   collector:
+    init: true
+    restart: on-failure
     image: rotacerta-collector
     build:
       context: ./backend
@@ -31,7 +34,8 @@ services:
     command: ["python", "-u", "collector.py"]
     env_file: ${PORTAL_ENV_FILE:-.env}
     environment:
-      DATABASE_URL: postgresql://rotacerta:${POSTGRES_PASSWORD}@db/rotacerta
+      DATABASE_URL: postgresql://rotacerta@db/rotacerta
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?configure POSTGRES_PASSWORD no .env}
     depends_on:
       db:
         condition: service_healthy

@@ -44,6 +44,27 @@ As observações vieram do Network do Chrome durante navegação normal com a co
 
 A busca opcional não está incluída. O filtro de atualização tem sobreposição para reduzir efeitos de fronteira. Uma paginação por número sobre dados que mudam não oferece garantia de um retrato consistente durante toda a carga. Uma reconciliação periódica seria a próxima melhoria caso o comportamento real mostre lacunas.
 
-Na verificação local, a interface e a API subiram com o banco vazio. Com uma entrega fictícia, foi possível interromper a segunda página, confirmar que o registro persistiu antes do checkpoint, retomar, mudar o status e consultar a mesma entrega com o histórico pela API. O login real e a gravação de registros foram confirmados. A conclusão da carga e a sincronização incremental com o portal ainda precisam ser verificadas.
+Na verificação local, a interface e a API subiram com o banco vazio. Com uma entrega fictícia, foi possível interromper a segunda página, confirmar que o registro persistiu antes do checkpoint, retomar, mudar o status e consultar a mesma entrega com o histórico pela API. No portal real, a carga inicial concluiu com 1.724 entregas conferidas e foi seguida por ciclos incrementais. Uma consulta posterior confirmou 1.731 códigos distintos e histórico em todos os registros da base, incluindo entregues, devolvidas e canceladas. A conferência visual de uma mudança de status no portal e na interface segue como parte do ensaio.
 
 Com cerca de 1.700 entregas e uma consulta de detalhe por entrega, a pausa padrão de um segundo implica aproximadamente 30 minutos de primeira carga antes da latência do portal. A interface mostra os registros conforme chegam. Cronometre a carga real para preparar a demonstração e ajuste o intervalo somente com evidência do limite suportado.
+
+
+## Teste de regressão
+
+O teste usa um portal fictício e tabelas temporárias no PostgreSQL. Ele verifica que a interrupção da segunda página preserva entregas já gravadas, que a retomada evita baixar detalhes já atualizados e que a próxima sincronização atualiza a entrega e seu histórico sem duplicar o código. Execute na raiz do repositório após configurar o arquivo `.env`.
+
+```sh
+docker compose -p rotacerta-teste up -d --wait db
+docker compose -p rotacerta-teste run --rm --build --no-deps \
+  -e TEST_DATABASE_URL=postgresql://rotacerta@db/rotacerta \
+  -e PYTHONPATH=/app -v "$PWD/backend/tests:/tests:ro" \
+  collector python /tests/test_collector.py -v
+docker compose -p rotacerta-teste down
+```
+
+## Roteiro para a defesa
+
+- **Por que separar coletor e API?** O coletor depende do portal. A API depende só da base local, então uma falha do parceiro pausa a atualização e a consulta continua disponível.
+- **Por que guardar o histórico junto da entrega?** A interface lê o histórico inteiro de uma entrega. Gravar a versão e suas ocorrências em uma operação evita mostrar uma versão com o histórico da anterior.
+- **Quando o checkpoint avança?** Depois que todas as páginas do ciclo foram processadas. Se a coleta falhar no meio, as entregas já gravadas ficam disponíveis e o próximo ciclo repassa o período sem duplicar registros.
+- **Qual é a principal limitação?** A listagem numerada pode mudar durante a leitura. A sobreposição temporal e a chave única ajudam a recuperar mudanças concorrentes. Uma reconciliação periódica aumentaria a cobertura caso o portal passe a reordenar ou retirar registros durante a paginação.

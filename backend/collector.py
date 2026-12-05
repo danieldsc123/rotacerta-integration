@@ -61,7 +61,7 @@ class Portal:
                 self.login()
             time.sleep(max(0, self.last_request + self.interval - time.monotonic()))
             self.last_request = time.monotonic()
-            delay = None
+            delay = min(2 ** (attempt + 1), 60)
             try:
                 response = self.context.request.get(
                     self.base + path, params=params, headers=self.headers,
@@ -80,14 +80,14 @@ class Portal:
                         continue
                     if response.status not in (429, 500, 502, 503, 504):
                         raise PortalError(failure)
-                    delay = retry_delay(response.headers.get("retry-after"))
+                    requested = retry_delay(response.headers.get("retry-after"))
+                    if requested is not None:
+                        delay = max(delay, requested)
                 finally:
                     response.dispose()
-            if delay is None:
-                delay = min(2 ** (attempt + 1), 60)
             if attempt == 4:
-                if delay:
-                    time.sleep(delay)
+                LOG.warning("%s. Pausando por %.0f s antes de reagendar o ciclo.", failure, delay)
+                time.sleep(delay)
                 raise PortalError(failure)
             LOG.warning("%s. Repetindo a mesma consulta em %.0f s.", failure, delay)
             time.sleep(delay)
@@ -101,7 +101,7 @@ def retry_delay(value):
     except ValueError:
         try:
             moment = parsedate_to_datetime(value)
-            return max(0, (moment - datetime.now(moment.tzinfo)).total_seconds())
+            return max(0, (moment.replace(tzinfo=moment.tzinfo or UTC) - datetime.now(UTC)).total_seconds())
         except (ValueError, TypeError):
             return None
 
@@ -155,20 +155,25 @@ def sync(conn, portal):
     latest = checkpoint
     started = datetime.now(UTC)
     page = 1
+    stored = 0
+    LOG.info("Iniciando %s", "sincronização incremental" if checkpoint else "carga inicial")
     while True:
         result = portal.get(LIST_PATH, {**params, "pagina": page})
         if result["pagina"] != page or not isinstance(result["itens"], list):
             raise PortalError("Resposta de paginação inesperada")
+        codes = [item["codigo_rastreio"] for item in result["itens"]]
+        existing = dict(conn.execute(
+            "SELECT tracking_code, updated_at FROM deliveries WHERE tracking_code = ANY(%s)",
+            (codes,),
+        ).fetchall())
         for item in result["itens"]:
             code = item["codigo_rastreio"]
             if code in seen:
                 continue
             seen.add(code)
             item_updated = timestamp(item["atualizado_em"]) if item.get("atualizado_em") else None
-            previous = conn.execute(
-                "SELECT updated_at FROM deliveries WHERE tracking_code = %s", (code,)
-            ).fetchone()
-            if item_updated and previous and previous[0] >= item_updated:
+            previous = existing.get(code)
+            if item_updated and previous and previous >= item_updated:
                 latest = max(latest, item_updated) if latest else item_updated
                 continue
             raw = portal.get(f"{LIST_PATH}/{quote(code, safe='')}")
@@ -176,9 +181,9 @@ def sync(conn, portal):
             if raw["codigo_rastreio"] != code or (item_updated and updated < item_updated):
                 raise PortalError("Detalhe incompatível com a listagem")
             latest = max(latest, updated) if latest else updated
-            conn.execute(
+            written = conn.execute(
                 """
-                INSERT INTO deliveries VALUES (%s, %s, %s, %s)
+                INSERT INTO deliveries (tracking_code, status, updated_at, details) VALUES (%s, %s, %s, %s)
                 ON CONFLICT (tracking_code) DO UPDATE
                 SET status = EXCLUDED.status, updated_at = EXCLUDED.updated_at,
                     details = EXCLUDED.details
@@ -186,6 +191,7 @@ def sync(conn, portal):
                 """,
                 (code, raw["status"], updated, Jsonb(details_for(raw))),
             )
+            stored += written.rowcount
         LOG.info("Página %s de %s conferida", page, result["total_paginas"])
         if page >= result["total_paginas"]:
             break
@@ -202,7 +208,7 @@ def sync(conn, portal):
             """,
             (next_checkpoint,),
         )
-    LOG.info("Ciclo concluído com %s entregas conferidas", len(seen))
+    LOG.info("Ciclo concluído: %s entregas conferidas, %s gravadas ou atualizadas", len(seen), stored)
 
 
 def main():
@@ -216,7 +222,7 @@ def main():
         delay = interval
         while True:
             try:
-                with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+                with psycopg.connect(os.environ["DATABASE_URL"], password=os.getenv("POSTGRES_PASSWORD"), autocommit=True) as conn:
                     if conn.execute("SELECT pg_try_advisory_lock(743021)").fetchone()[0]:
                         sync(conn, portal)
                 delay = interval

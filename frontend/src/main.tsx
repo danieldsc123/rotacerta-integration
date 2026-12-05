@@ -56,15 +56,21 @@ function App() {
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState("");
   const [selected, setSelected] = useState("");
+  const [knownStatuses, setKnownStatuses] = useState<string[]>([]);
   const query = new URLSearchParams({pagina: String(page), status});
   const list = usePolling<Page>("/api/entregas?" + query);
+  const availableStatuses = list?.data?.status_disponiveis;
+  useEffect(() => {
+    if (availableStatuses) setKnownStatuses(availableStatuses);
+  }, [availableStatuses]);
+  const statuses = [...new Set([...knownStatuses, ...(status ? [status] : [])])];
   const details = usePolling<Delivery>(selected ? "/api/entregas/" + encodeURIComponent(selected) : null);
   const delivery = details?.data;
   return <main>
     <header><span>RotaCerta</span><h1>Entregas</h1></header>
     <label>Status <select value={status} onChange={event => {setStatus(event.target.value); setPage(1);}}>
       <option value="">Todos</option>
-      {list?.data?.status_disponiveis.map(value => <option key={value} value={value}>{label(value)}</option>)}
+      {statuses.map(value => <option key={value} value={value}>{label(value)}</option>)}
     </select></label>
     {list?.error && <p role="status">Consulta indisponível. A tela tentará novamente.</p>}
     {!list && <p role="status">Carregando entregas…</p>}
