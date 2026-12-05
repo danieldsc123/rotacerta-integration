@@ -4,19 +4,21 @@ Aplicação local de consulta de entregas. O coletor lê o portal com a conta do
 
 ## Executar
 
-Requer Docker com Compose v2 e acesso ao portal.
+Requer Docker com Compose v2 e acesso ao portal. Execute os comandos na pasta que contém `compose.yaml`. Se o arquivo `.env` ainda não existir, crie-o com o comando abaixo.
 
 ```sh
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
 
 Preencha `PORTAL_USER` e `PORTAL_PASSWORD` em `.env`. O valor de exemplo de `POSTGRES_PASSWORD` serve para o banco local isolado. Se o formulário usar outros campos, ajuste os seletores. Em seguida, suba os serviços.
 
 ```sh
-docker compose up --build
+docker compose up -d --build
+docker compose ps
+docker compose logs --tail 30 -f collector
 ```
 
-Abra http://localhost:8080. Acompanhe a primeira carga com `docker compose logs -f collector`. A base está em um volume persistente. A interface consulta somente a API local e continua disponível com os dados já gravados quando o portal falha.
+Abra http://localhost:8080. Use Ctrl+C para sair do acompanhamento dos logs. Os serviços continuam rodando em segundo plano. A base está em um volume persistente. A interface consulta somente a API local e continua disponível com os dados já gravados quando o portal falha.
 
 ## Investigação do portal
 
