@@ -4,7 +4,8 @@ from urllib.parse import quote
 
 import psycopg
 
-from collector import LIST_PATH, PortalError, sync
+from collector import sync
+from portal import LIST_PATH, PortalError
 
 
 class FakePortal:
@@ -13,6 +14,7 @@ class FakePortal:
     date = "2026-01-01T12:00:00-03:00"
     status = "coletada"
     interrupted = True
+    retries = 0
 
     def __init__(self):
         self.requests = []
@@ -43,7 +45,47 @@ class FakePortal:
         }
 
 
+class InsertingPortal(FakePortal):
+    """Insere uma entrega no topo entre duas consultas da carga inicial."""
+
+    def get(self, path, params=None):
+        if path != LIST_PATH:
+            self.code = path.rsplit("/", 1)[-1]
+            return super().get(path, params)
+
+        page = params["pagina"]
+        if "atualizado_desde" in params:
+            codes = ["NOVA"]
+        elif page == 1:
+            codes = ["A", "B"]
+        elif page == 2:
+            codes = ["B", "C"]
+        else:
+            codes = ["D"]
+        return {
+            "pagina": page,
+            "total_paginas": 1 if "atualizado_desde" in params else (2 if page == 1 else 3),
+            "itens": [{"codigo_rastreio": code, "atualizado_em": self.date} for code in codes],
+        }
+
+
 class SyncTest(unittest.TestCase):
+    def test_insertion_during_initial_pagination(self):
+        portal = InsertingPortal()
+        with psycopg.connect(
+            os.environ["TEST_DATABASE_URL"], password=os.getenv("POSTGRES_PASSWORD"), autocommit=True,
+        ) as conn:
+            conn.execute("CREATE TEMP TABLE deliveries (LIKE public.deliveries INCLUDING ALL)")
+            conn.execute("CREATE TEMP TABLE sync_state (LIKE public.sync_state INCLUDING ALL)")
+            query = "SELECT tracking_code FROM deliveries ORDER BY tracking_code"
+
+            sync(conn, portal)
+            self.assertEqual(conn.execute(query).fetchall(), [("A",), ("B",), ("C",), ("D",)])
+            self.assertEqual(sum(path == f"{LIST_PATH}/B" for path, _ in portal.requests), 1)
+
+            sync(conn, portal)
+            self.assertEqual(conn.execute(query).fetchall(), [("A",), ("B",), ("C",), ("D",), ("NOVA",)])
+
     def test_interruption_resume_and_update(self):
         """Verifica a retomada sem duplicatas e a atualização do histórico."""
         portal = FakePortal()

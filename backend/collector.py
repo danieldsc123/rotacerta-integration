@@ -2,117 +2,21 @@ import logging
 import os
 import time
 from datetime import UTC, datetime, timedelta
-from email.utils import parsedate_to_datetime
-from urllib.parse import quote, urlsplit
+from dataclasses import dataclass
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import psycopg
 from playwright.sync_api import Error as BrowserError, sync_playwright
 from psycopg.types.json import Jsonb
 
+from portal import LIST_PATH, Portal, PortalError
+
 LOG = logging.getLogger("collector")
-LIST_PATH = "/api/_/v2/entregas"
 DETAIL_FIELDS = """
 codigo_rastreio nota_fiscal pedido_cliente destinatario origem peso_kg volumes
 valor_mercadoria valor_frete status previsao_entrega entregue_em criado_em atualizado_em
 """.split()
-
-
-class PortalError(Exception):
-    """Representa uma falha de comunicação ou de contrato com o portal."""
-    pass
-
-
-class Portal:
-    """Mantém a sessão do portal em memória e controla o ritmo das consultas."""
-    def __init__(self, browser):
-        self.browser = browser
-        self.base = os.environ["PORTAL_URL"].rstrip("/")
-        self.context = None
-        self.headers = {}
-        self.last_request = 0.0
-        self.interval = max(0.2, float(os.getenv("REQUEST_INTERVAL", "1")))
-
-    def login(self):
-        """Obtém a sessão pela interface de login e captura o cabeçalho autenticado."""
-        if self.context:
-            self.context.close()
-        self.headers = {}
-        self.context = self.browser.new_context()
-        page = self.context.new_page()
-        page.goto(self.base + os.getenv("PORTAL_LOGIN_PATH", "/"), wait_until="domcontentloaded")
-        page.locator(os.environ["PORTAL_USER_SELECTOR"]).first.fill(os.environ["PORTAL_USER"])
-        page.locator(os.environ["PORTAL_PASSWORD_SELECTOR"]).first.fill(os.environ["PORTAL_PASSWORD"])
-        with page.expect_request(
-            lambda req: req.url.startswith(self.base + "/")
-            and urlsplit(req.url).path == LIST_PATH,
-            timeout=20000,
-        ) as observed:
-            page.locator(os.environ["PORTAL_SUBMIT_SELECTOR"]).first.click()
-        headers = observed.value.all_headers()
-        self.headers = {
-            key: headers[key] for key in ("authorization", "x-rc-client") if key in headers
-        }
-        page.close()
-        if "authorization" not in self.headers:
-            raise PortalError("Login não produziu uma consulta autenticada de entregas")
-
-    def get(self, path, params=None):
-        """Consulta o portal com limite de tentativas e espera progressiva.
-
-        Após uma resposta 401, permite um novo login. Para falhas transitórias,
-        repete a mesma consulta e respeita o Retry-After quando informado.
-        """
-        renewed = False
-        for attempt in range(5):
-            if not self.headers:
-                self.login()
-            time.sleep(max(0, self.last_request + self.interval - time.monotonic()))
-            self.last_request = time.monotonic()
-            delay = min(2 ** (attempt + 1), 60)
-            try:
-                response = self.context.request.get(
-                    self.base + path, params=params, headers=self.headers,
-                    timeout=15000, max_redirects=0,
-                )
-            except BrowserError:
-                failure = "Falha de rede ou timeout"
-            else:
-                try:
-                    if response.ok:
-                        return response.json()
-                    failure = f"Portal respondeu HTTP {response.status}"
-                    if response.status == 401 and not renewed and attempt < 4:
-                        self.headers = {}
-                        renewed = True
-                        continue
-                    if response.status not in (429, 500, 502, 503, 504):
-                        raise PortalError(failure)
-                    requested = retry_delay(response.headers.get("retry-after"))
-                    if requested is not None:
-                        delay = max(delay, requested)
-                finally:
-                    response.dispose()
-            if attempt == 4:
-                LOG.warning("%s. Pausando por %.0f s antes de reagendar o ciclo.", failure, delay)
-                time.sleep(delay)
-                raise PortalError(failure)
-            LOG.warning("%s. Repetindo a mesma consulta em %.0f s.", failure, delay)
-            time.sleep(delay)
-
-
-def retry_delay(value):
-    """Converte o Retry-After em segundos de espera, a partir de uma duração ou data HTTP."""
-    if not value:
-        return None
-    try:
-        return max(0, int(value))
-    except ValueError:
-        try:
-            moment = parsedate_to_datetime(value)
-            return max(0, (moment.replace(tzinfo=moment.tzinfo or UTC) - datetime.now(UTC)).total_seconds())
-        except (ValueError, TypeError):
-            return None
 
 
 def timestamp(value):
@@ -156,7 +60,29 @@ def details_for(raw):
     return details
 
 
+@dataclass
+class CycleStats:
+    pages: int = 0
+    fetched: int = 0
+    reused: int = 0
+
+
 def sync(conn, portal):
+    stats = CycleStats()
+    started = time.monotonic()
+    initial_retries = portal.retries
+    try:
+        run_cycle(conn, portal, stats)
+    finally:
+        LOG.info(
+            "Resumo do ciclo: duração=%.1f s, páginas=%s, detalhes solicitados=%s, "
+            "detalhes reaproveitados=%s, novas tentativas HTTP=%s",
+            time.monotonic() - started, stats.pages, stats.fetched, stats.reused,
+            portal.retries - initial_retries,
+        )
+
+
+def run_cycle(conn, portal, stats):
     """Percorre a listagem e grava a versão mais recente de cada entrega.
 
     Após a carga inicial, consulta as mudanças com uma sobreposição de tempo.
@@ -194,8 +120,10 @@ def sync(conn, portal):
             item_updated = timestamp(item["atualizado_em"]) if item.get("atualizado_em") else None
             previous = existing.get(code)
             if item_updated and previous and previous >= item_updated:
+                stats.reused += 1
                 latest = max(latest, item_updated) if latest else item_updated
                 continue
+            stats.fetched += 1
             raw = portal.get(f"{LIST_PATH}/{quote(code, safe='')}")
             updated = timestamp(raw["atualizado_em"])
             if raw["codigo_rastreio"] != code or (item_updated and updated < item_updated):
@@ -212,6 +140,7 @@ def sync(conn, portal):
                 (code, raw["status"], updated, Jsonb(details_for(raw))),
             )
             stored += written.rowcount
+        stats.pages += 1
         LOG.info("Página %s de %s conferida", page, result["total_paginas"])
         if page >= result["total_paginas"]:
             break
@@ -228,7 +157,10 @@ def sync(conn, portal):
             """,
             (next_checkpoint,),
         )
-    LOG.info("Ciclo concluído: %s entregas conferidas, %s gravadas ou atualizadas", len(seen), stored)
+    LOG.info(
+        "Ciclo concluído: %s entregas conferidas, %s gravadas ou atualizadas, conclusão=%s",
+        len(seen), stored, datetime.now(UTC).isoformat(),
+    )
 
 
 def main():

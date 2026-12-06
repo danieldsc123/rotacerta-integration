@@ -15,5 +15,5 @@ RUN pip install --no-cache-dir -r requirements-collector.txt \
     && apt-get install -y --no-install-recommends libatomic1 \
     && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
-COPY collector.py .
+COPY collector.py portal.py .
 CMD ["python", "collector.py"]
