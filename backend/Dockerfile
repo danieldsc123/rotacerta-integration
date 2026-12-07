@@ -2,6 +2,7 @@ FROM python:3.12-slim-bookworm AS base
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1
 COPY requirements.txt .
+COPY storage.py delivery_queue.sql .
 RUN pip install --no-cache-dir -r requirements.txt
 
 FROM base AS api

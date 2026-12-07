@@ -9,4 +9,13 @@ export type Delivery = {
   ocorrencias: Occurrence[];
 };
 export type Page = {itens: DeliverySummary[]; total: number; total_paginas: number; status_disponiveis: string[]};
-export type DeliverySummary = Pick<Delivery, "codigo_rastreio" | "nota_fiscal" | "destinatario" | "status" | "atualizado_em">;
+export type DeliverySummary = {
+  codigo_rastreio: string;
+  nota_fiscal: string | null;
+  destinatario: {nome: string | null; cidade: string | null; uf: string | null};
+  status: string | null;
+  atualizado_em: string | null;
+  detalhe_pendente: boolean;
+};
+
+export type DeliveryDetailResponse = Delivery | {estado: "pendente"; detalhe: Delivery | null};

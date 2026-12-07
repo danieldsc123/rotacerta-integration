@@ -1,14 +1,32 @@
+import {useEffect, useState} from "react";
 import {formatCurrency, formatDate, formatLabel} from "../formatters";
 import {usePolling} from "../hooks/usePolling";
-import type {Delivery} from "../types";
+import type {DeliveryDetailResponse} from "../types";
 import {Button} from "./Button";
 import {OccurrenceList} from "./OccurrenceList";
 
 type Props = {code: string; onClose: () => void};
 
 export function DeliveryDetail({code, onClose}: Props) {
-  const details = usePolling<Delivery>("/api/entregas/" + encodeURIComponent(code));
-  const delivery = details?.data;
+  const url = "/api/entregas/" + encodeURIComponent(code);
+  const details = usePolling<DeliveryDetailResponse>(url);
+  const [priorityError, setPriorityError] = useState(false);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    fetch(url + "/prioridade", {method: "POST", signal: abort.signal})
+      .then(response => {
+        if (!response.ok && !abort.signal.aborted) setPriorityError(true);
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setPriorityError(true);
+      });
+    return () => abort.abort();
+  }, [url]);
+
+  const data = details?.data;
+  const pending = data && "estado" in data;
+  const delivery = data && ("estado" in data ? data.detalhe : data);
   const fields = delivery ? {
     Status: formatLabel(delivery.status),
     "Nota fiscal": delivery.nota_fiscal,
@@ -34,6 +52,14 @@ export function DeliveryDetail({code, onClose}: Props) {
       </div>
       {details?.error && <p role="status">Detalhe indisponível. A tela tentará novamente.</p>}
       {!details && <p role="status">Carregando detalhe…</p>}
+      {pending && (
+        <p role="status">
+          {delivery
+            ? "Atualizando detalhe. A versão salva aparece abaixo."
+            : "O detalhe e o histórico estão na fila de coleta."}
+          {priorityError && " A prioridade não pôde ser solicitada."}
+        </p>
+      )}
       {delivery && fields && (
         <>
           <dl className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-4">

@@ -25,6 +25,7 @@ class Portal:
         self.headers = {}
         self.last_request = 0.0
         self.retries = 0
+        self.not_before = 0.0
         self.interval = max(0.2, float(os.getenv("REQUEST_INTERVAL", "1")))
 
     def login(self):
@@ -51,7 +52,7 @@ class Portal:
         if "authorization" not in self.headers:
             raise PortalError("Login não produziu uma consulta autenticada de entregas")
 
-    def get(self, path, params=None):
+    def get(self, path, params=None, *, defer_retry=False):
         """Consulta o portal com limite de tentativas e espera progressiva.
 
         Após uma resposta 401, permite um novo login. Para falhas transitórias,
@@ -59,9 +60,9 @@ class Portal:
         """
         renewed = False
         for attempt in range(5):
+            time.sleep(max(0, max(self.not_before, self.last_request + self.interval) - time.monotonic()))
             if not self.headers:
                 self.login()
-            time.sleep(max(0, self.last_request + self.interval - time.monotonic()))
             self.last_request = time.monotonic()
             delay = min(2 ** (attempt + 1), 60)
             try:
@@ -86,8 +87,12 @@ class Portal:
                     requested = retry_delay(response.headers.get("retry-after"))
                     if requested is not None:
                         delay = max(delay, requested)
+                    if requested is not None or response.status == 429:
+                        self.not_before = max(self.not_before, time.monotonic() + delay)
                 finally:
                     response.dispose()
+            if defer_retry:
+                raise PortalError(failure)
             if attempt == 4:
                 LOG.warning("%s. Pausando por %.0f s antes de reagendar o ciclo.", failure, delay)
                 time.sleep(delay)

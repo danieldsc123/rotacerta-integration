@@ -1,87 +1,167 @@
 # RotaCerta
 
-Aplicação local de consulta de entregas. O coletor lê o portal com a conta do candidato, o PostgreSQL guarda o estado atual e o histórico de cada entrega, e a API FastAPI serve a interface React.
+Aplicação local que mantém uma cópia das entregas da empresa e do histórico de ocorrências do portal RotaCerta. A tela publica os resumos conforme a coleta avança, oferece filtro por status e permite ir direto a qualquer página. Abrir uma entrega dá prioridade ao seu detalhe, enquanto o coletor continua preenchendo o restante da base.
 
-## Executar
+[Iniciar](#iniciar) · [Arquitetura e sincronização](#arquitetura-e-sincronização) · [API local](#api-local) · [Operação](#operação) · [Testes e demonstração](#testes-e-demonstração)
 
-Requer Docker com Compose v2 e acesso ao portal. Na raiz do repositório, execute:
+## Iniciar
+
+Você precisa de Docker com Docker Compose v2 e de uma conta autorizada no portal. Execute os comandos a partir da pasta que contém `compose.yaml`.
+
+**1. Configure o acesso na primeira execução.**
+
+```sh
+test -f .env || cp .env.example .env
+```
+
+Preencha `PORTAL_USER` e `PORTAL_PASSWORD` no `.env` com seu login do portal. O valor de exemplo de `POSTGRES_PASSWORD` é para o banco local. Use o mesmo valor ao reutilizar um volume já inicializado. O `.env` fica fora do Git. Mantenha nele as credenciais locais e evite incluir tokens, cookies ou dados de entregas em commits e capturas.
+
+**2. Inicie a aplicação.**
 
 ```sh
 ./rotacerta
 ```
 
-Se o `.env` estiver ausente, o comando cria uma cópia do exemplo. Preencha `PORTAL_USER` e `PORTAL_PASSWORD` no arquivo e rode o comando novamente. Se você estiver em outra pasta, pode chamar o script pelo caminho completo.
+Abra [localhost:8080](http://localhost:8080). O comando compila as imagens, sobe os serviços e acompanha os logs do coletor. Ctrl+C encerra o acompanhamento e os serviços continuam em segundo plano. Se o `.env` estiver ausente ao rodar o script, ele cria o arquivo de exemplo e pede que você configure o acesso antes de continuar.
 
-O comando compila e sobe os serviços em segundo plano, mostra o estado dos contêineres e acompanha os logs do coletor. Abra http://localhost:8080. Use Ctrl+C para sair dos logs. Os serviços continuam rodando, e a base é mantida em um volume persistente.
+<details>
+<summary>Executar pelo PowerShell</summary>
 
-Para executar os testes antes de iniciar a aplicação, use `./rotacerta --test`.
-
-No Windows, execute o script no Git Bash. No PowerShell, com o `.env` preenchido, use:
+O script funciona no Git Bash. No PowerShell, use os comandos equivalentes.
 
 ```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# Preencha as credenciais no .env antes de continuar.
 docker compose up -d --build --wait
+docker compose ps
 docker compose logs --tail 30 -f collector
 ```
 
-Para ensaiar com uma base separada no PowerShell, use um projeto novo e a porta 8081. Execute os comandos na mesma sessão.
+</details>
 
-```powershell
-$ensaio = 'rotacerta-ensaio-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
-docker compose build collector api web
-docker compose -p $ensaio up -d --wait db api
-docker compose -p $ensaio run -d --no-deps -p 127.0.0.1:8081:80 web
-(Invoke-RestMethod http://127.0.0.1:8081/api/entregas).total
-docker compose stop collector
-docker compose -p $ensaio up -d --no-deps collector
-docker compose -p $ensaio logs --tail 30 -f collector
-```
+### Configuração
 
-Confira a contagem zero antes de iniciar a coleta. Ao terminar, feche os logs com Ctrl+C e execute `docker compose -p $ensaio down`. Se o coletor original estava rodando, retome com `docker compose start collector`. O volume do ensaio fica disponível para conferência posterior.
+| Variável | Valor padrão ou exemplo | Função |
+| --- | --- | --- |
+| `PORTAL_USER`, `PORTAL_PASSWORD` | Preenchimento obrigatório | Credenciais usadas pelo coletor. |
+| `POSTGRES_PASSWORD` | `local-development` no exemplo | Senha do banco local usado pela API e pelo coletor. |
+| `PORTAL_URL`, `PORTAL_LOGIN_PATH` | Host do RotaCerta, `/` | Endereço base e caminho inicial do fluxo de login. |
+| `PORTAL_USER_SELECTOR`, `PORTAL_PASSWORD_SELECTOR`, `PORTAL_SUBMIT_SELECTOR` | Valores em [`.env.example`](.env.example) | Seletores do formulário de login. |
+| `PORTAL_ZONE` | `America/Sao_Paulo` | Fuso usado para formatar o corte do filtro incremental. |
+| `PORTAL_EVENT_DATE_FIELD` | Vazio | Campo com a data da ocorrência. Sem valor configurado, o coletor procura um único timestamp ISO em cada ocorrência. |
+| `SYNC_INTERVAL` | `60` segundos | Espera após um ciclo de listagem bem-sucedido até o próximo. A fila de detalhes continua sendo atendida nesse intervalo. |
+| `REQUEST_INTERVAL` | `1` segundo | Espaçamento mínimo entre as requisições de consulta ao portal. |
 
-## Investigação do portal
+Para aplicar mudanças de configuração do portal, recrie o coletor com `docker compose up -d --no-deps --force-recreate collector`.
 
-As observações vieram do Network do Chrome durante navegação normal com a conta do candidato.
+## Arquitetura e sincronização
 
-- O Painel consultou `GET /api/_/v2/entregas` com `ordenar=-atualizado_em` e `por_pagina=8`. A tela Entregas usou `pagina=1`, `por_pagina=20` e `ordenar=-criado_em`. Ao avançar, a resposta retornou `pagina: 2`. O JSON traz `itens`, `pagina`, `por_pagina`, `total` e `total_paginas`. O total mudou entre as capturas.
-- O filtro Atualizadas desde enviou `atualizado_desde=2026-12-04T06:47`. O filtro reiniciou a paginação e manteve a ordenação por criação. O horário sai do navegador sem offset. Os timestamps de entrega observados têm offset `-03:00`. A interpretação do filtro em horário de Brasília é uma hipótese configurável em `PORTAL_ZONE`.
-- `GET /api/_/v2/entregas/<codigo>` retornou os dados da entrega e o array `ocorrencias` no mesmo JSON. Na amostra, os cinco eventos exibidos na interface estavam nesse array. O nome do campo de horário do evento ainda não foi observado. O coletor aceita `PORTAL_EVENT_DATE_FIELD` e, na configuração padrão, identifica o horário quando há exatamente um valor ISO de data e hora no objeto.
-- O navegador enviou autenticação Bearer e apresentou a sequência listagem HTTP 401, renovação HTTP 200 e listagem HTTP 200. O coletor obtém a sessão pelo formulário normal no Chromium, guarda o token em memória e repete o login uma vez após 401. Os seletores padrão foram confirmados no login real e a primeira carga foi iniciada.
-- Uma resposta enviou `x-ratelimit-limit: 40`, `x-ratelimit-remaining: 39` e `x-ratelimit-reset: 2`. A duração e a unidade da janela não foram verificadas. O cliente usa uma requisição por vez, espaça chamadas e respeita `Retry-After` em 429 e 503 quando presente.
+![Fluxograma da coleta e da consulta local](docs/fluxograma-rotacerta.svg)
 
-## Decisões
+| Serviço | Responsabilidade |
+| --- | --- |
+| `collector` | Python e Playwright iniciam a sessão pelo formulário do portal. O coletor consulta páginas, confirma versões e processa a fila de detalhes. |
+| `db` | PostgreSQL mantém uma linha por código de rastreio, com resumo, detalhe, histórico e estado da fila. O checkpoint fica em uma tabela separada. |
+| `api` | FastAPI lê o PostgreSQL e registra a prioridade solicitada pelo usuário. |
+| `web` | Nginx serve React, TypeScript e Tailwind CSS e encaminha `/api/` para o FastAPI. |
 
-- O código de rastreio é a chave do PostgreSQL. O coletor grava o detalhe e o histórico em uma única operação e mantém a versão mais recente. A API entrega o status original, com formatação de apresentação no React.
-- A carga inicial percorre a lista sem filtro de status. A sincronização seguinte volta ao início da carga com uma margem de três minutos para revisitar mudanças concorrentes. Os ciclos posteriores usam o mesmo filtro com sobreposição. O checkpoint só avança depois de um ciclo completo e é limitado à hora de início do ciclo.
-- Cada entrega já gravada fica disponível se o ciclo for interrompido. Em caso de timeout, HTTP 429 ou erros transitórios 5xx, o coletor repete a mesma consulta com espera crescente ou conforme o Retry-After. Se esgotar as tentativas, o próximo ciclo usa o último checkpoint. Se a listagem informar o timestamp de atualização, detalhes cuja versão já está salva são reaproveitados. Uma trava consultiva evita dois coletores simultâneos na mesma base.
-- A API local pagina de forma determinística e a interface fornece filtro por status, detalhe, ocorrências e atualização periódica. Credenciais e sessões ficam fora do Git. O banco e a API só são acessados na rede interna do Compose.
+A interface usa a API local. O navegador continua podendo consultar dados salvos se o portal cair, desde que a API e o banco locais estejam disponíveis. O Compose publica apenas a interface em `127.0.0.1:8080`.
 
-## Validação e limitações
+### Carga inicial, atualizações e prioridade
 
-A interpretação do fuso do filtro incremental, o limite efetivo de requisições e a estabilidade da paginação sob mudanças ainda precisam de validação adicional. A latência de uma mudança de status real até a interface ainda não foi medida.
+1. **Carga inicial.** O coletor percorre a listagem sem filtro por status, incluindo entregas finalizadas. Cada página grava seus resumos em uma transação e torna a lista consultável enquanto os detalhes continuam pendentes.
+2. **Detalhes em segundo plano.** O coletor preenche o detalhe e o histórico de todos os registros, inclusive os que ninguém abriu. Ao clicar, a interface promove uma pendência existente. O coletor verifica as prioridades entre páginas e durante o intervalo entre ciclos, com turnos para a fila normal. Cliques repetidos no mesmo código usam a mesma pendência.
+3. **Atualização incremental.** Depois da carga inicial, o coletor usa `atualizado_desde` com três minutos de sobreposição. O checkpoint só avança depois de percorrer todas as páginas e gravar os resumos e as pendências. A chave única e a comparação de versões evitam duplicatas e sobrescrita por dados mais antigos.
+4. **Respostas parciais e falhas.** Um detalhe incompleto ou indisponível volta à fila com espera progressiva. A interface avisa quando o detalhe anterior está em atualização. Se ainda faltar o nome do destinatário, a lista mostra o último nome salvo ou **Em coleta**. As consultas reutilizam a mesma sessão, respeitam `Retry-After` quando o portal o informa em respostas tratadas como transitórias e tentam refazer o login uma vez por consulta após um `401`.
 
-A busca opcional não está incluída. O filtro de atualização tem sobreposição para reduzir efeitos de fronteira. Uma paginação por número sobre dados que mudam não oferece garantia de um retrato consistente durante toda a carga. Uma reconciliação periódica seria a próxima melhoria caso o comportamento real mostre lacunas.
+As rotinas de persistência usam o mesmo volume entre reinícios. O esquema inicial é criado por [`schema.sql`](backend/schema.sql). As migrações da fila e do monitoramento rodam na inicialização dos serviços e preservam os registros e o checkpoint existentes. Uma trava consultiva do PostgreSQL evita coletores concorrentes na mesma base.
 
-Na verificação local, a interface e a API subiram com o banco vazio. Com uma entrega fictícia, foi possível interromper a segunda página, confirmar que o registro persistiu antes do checkpoint, retomar, mudar o status e consultar a mesma entrega com o histórico pela API. No portal real, a carga inicial concluiu com 1.724 entregas conferidas e foi seguida por ciclos incrementais. Uma consulta posterior confirmou 1.731 códigos distintos e histórico em todos os registros da base, incluindo entregues, devolvidas e canceladas.
+### Como o portal foi investigado
 
-No ensaio de 6 de dezembro, a API começou com zero entregas e apresentou a primeira em menos de cinco segundos. Uma entrega finalizada apresentou os mesmos campos e as mesmas cinco ocorrências do portal, incluindo os horários. A coleta registrou respostas 500, 502 e 503 e avançou após novas tentativas.
+Usei a aba Network do Chrome durante a navegação normal com a conta do candidato.
 
-Ao comparar a base anterior com a base do ensaio, encontramos uma entrega que passou de `aguardando_coleta` para `coletada`. Para o mesmo código, o detalhe e o histórico da nova base coincidiram com a resposta atual do portal. Essa comparação usa duas capturas e não mede a latência da atualização incremental.
+| Ação observada | Resultado utilizado |
+| --- | --- |
+| Abrir a tela Entregas e avançar uma página | `GET /api/_/v2/entregas` aceitou `pagina`, `por_pagina=20` e `ordenar=-criado_em`. A resposta incluía `itens`, `pagina`, `por_pagina`, `total` e `total_paginas`. |
+| Aplicar **Atualizadas desde** | O navegador enviou `atualizado_desde` em formato `AAAA-MM-DDTHH:MM`, sem offset. |
+| Abrir uma entrega | `GET /api/_/v2/entregas/<codigo>` trouxe o detalhe e o array `ocorrencias`. |
+| Usar o portal durante a expiração da sessão | Observei autenticação Bearer, uma resposta `401`, uma chamada de renovação e a consulta repetida com sucesso. O coletor obtém a sessão pelo formulário e guarda a autorização em memória. |
+| Observar os cabeçalhos de resposta | Uma resposta informou limite `40`, saldo `39` e reset `2`. A janela e a unidade desses valores seguem sem confirmação. |
 
-O primeiro ciclo do ensaio foi interrompido por HTTP 401 após 22 páginas e 92 novas tentativas. O ciclo seguinte reaproveitou os detalhes já persistidos e avançou além da página 22. Aos 20 minutos de ensaio, a carga completa ainda estava em andamento.
+## API local
 
-Em um teste controlado, desconectamos temporariamente a rede do contêiner do coletor de ensaio. Durante a falha, a API local devolveu o status e as cinco ocorrências da entrega já salva. O coletor registrou a falha de rede e repetiu a consulta após a reconexão.
+Use `http://localhost:8080` como endereço base. Os caminhos desta tabela são da aplicação local.
 
-Com cerca de 2.450 entregas, o intervalo padrão de um segundo por requisição implica mais de 40 minutos para a carga inicial, antes da latência e das novas tentativas. A interface permite consultar os registros já gravados durante a primeira carga.
-
-
-## Acompanhar a coleta
-
-O resumo de cada ciclo informa duração, páginas conferidas, detalhes solicitados e reaproveitados e novas tentativas de consulta. O resumo aparece também em ciclos interrompidos. A linha de conclusão traz o horário UTC do último ciclo bem-sucedido nos logs. O cliente HTTP do portal fica em `backend/portal.py` e o fluxo de sincronização em `backend/collector.py`.
-
-## Teste de regressão
-
-O teste simula uma interrupção no portal e verifica a retomada, a atualização do histórico e a ausência de duplicatas. Outro teste simula uma entrega inserida no início da listagem durante a carga e verifica se ela chega no ciclo incremental. Os testes rodam em um PostgreSQL temporário, sem usar a base da aplicação ou as credenciais do RotaCerta.
+| Rota | Comportamento |
+| --- | --- |
+| `GET /api/status` | Retorna `banco`, `portal` e `ultimo_sucesso`. O estado do portal reflete a última verificação do coletor e pode ficar sem sinal se ela expirar. |
+| `GET /api/entregas?pagina=1&status=entregue` | Retorna até 20 resumos com contagem, total de páginas e opções de status. O filtro é opcional e recebe o status bruto. A ordenação usa atualização decrescente e código de rastreio para desempate. |
+| `GET /api/entregas/{codigo}` | Retorna `200` com o detalhe pronto, `202` com `estado: "pendente"` e o último detalhe disponível, ou `404` para código desconhecido. |
+| `POST /api/entregas/{codigo}/prioridade` | Promove o detalhe pendente e retorna `202`. Retorna `204` quando o detalhe já está atualizado e `404` para código desconhecido. |
 
 ```sh
-./rotacerta test
+curl -fsS http://localhost:8080/api/status
+curl -fsS 'http://localhost:8080/api/entregas?pagina=1&status=entregue'
 ```
+
+## Operação
+
+| Ação | Comando |
+| --- | --- |
+| Conferir contêineres | `docker compose ps` |
+| Acompanhar a coleta | `docker compose logs --tail 30 -f collector` |
+| Ver logs da API e do banco | `docker compose logs --tail 40 api db` |
+| Parar a aplicação | `docker compose stop` |
+| Remover os contêineres e manter os dados | `docker compose down` |
+
+No painel **Status das conexões**, a API e o PostgreSQL têm indicadores próprios. **Em nova tentativa** sinaliza falha na listagem do portal. **Sem verificação recente** indica que o último sinal do coletor expirou. O painel consulta a API local a cada dez segundos quando a consulta é bem-sucedida.
+
+Nos logs, `Página X de Y publicada` indica que os resumos da página já foram gravados. `Ciclo de listagem concluído` informa quantos detalhes ainda estão pendentes. Respostas `429` e `5xx` podem atrasar a coleta. Se os avisos continuarem sem avanço nas páginas, confira o estado do portal, a conexão e os logs. Para falhas de login, confira as credenciais, a validade do acesso e os seletores no `.env`.
+
+## Testes e demonstração
+
+```sh
+./rotacerta test     # roda os testes isolados
+./rotacerta --test   # roda os testes e sobe a aplicação se eles passarem
+```
+
+Os testes de integração usam PostgreSQL temporário e um portal fictício. Cobrem publicação antecipada da lista, prioridade no detalhe, falha durante a paginação, retomada sem duplicatas, inserção concorrente no portal e recuperação de um detalhe sem nome, preservando o histórico já salvo.
+
+### Ensaio com base vazia
+
+Use um projeto Compose diferente para preservar o ambiente habitual. Antes de iniciar o segundo coletor, pause o original se ele estiver rodando com a mesma conta.
+
+```sh
+ensaio="rotacerta-ensaio-$(date +%Y%m%d-%H%M%S)"
+docker compose -p "$ensaio" build collector api web
+docker compose -p "$ensaio" up -d --wait db api
+docker compose -p "$ensaio" run -d --name "$ensaio-web" --no-deps -p 127.0.0.1:8081:80 web
+curl -fsS --retry 5 --retry-all-errors http://localhost:8081/api/entregas
+# Se o coletor habitual estiver ativo, pause-o antes da próxima etapa.
+docker compose stop collector
+docker compose -p "$ensaio" up -d --no-deps collector
+docker compose -p "$ensaio" logs --tail 30 -f collector
+```
+
+1. Confirme `total: 0` antes de iniciar a coleta. Abra [localhost:8081](http://localhost:8081) e mostre os resumos aparecendo.
+2. Abra um detalhe pendente. Mostre o estado de espera e, quando ficar disponível, compare status e ocorrências com o portal.
+3. Confira um ciclo incremental nos logs e use o campo **Ir para página** para mostrar a navegação.
+4. Quando terminar, encerre o acompanhamento com Ctrl+C, remova o contêiner web do ensaio com `docker rm -f "$ensaio-web"` e execute `docker compose -p "$ensaio" down`. Se o coletor habitual estava ativo, retome-o com `docker compose start collector`.
+
+### Evidências e limitações
+
+- **Versão com fila.** O teste em navegador confirmou que um resumo aparece antes do detalhe e que o clique antecipa a coleta do histórico. Em execução real, o coletor recuperou 46 nomes ausentes sem perder os históricos salvos. A paginação foi verificada no Chromium com um salto direto à página 100.
+- **Ensaios anteriores.** A carga real anterior à fila concluiu com 1.724 entregas conferidas. Em um teste de desconexão do coletor, a API local devolveu um detalhe já gravado com cinco ocorrências, e a coleta voltou a consultar o portal após a reconexão.
+- **Desempenho.** Com 2.450 entregas e páginas de 20 itens, são cerca de 123 chamadas para enumerar os resumos. A carga de detalhes ainda faz consultas individuais. O tempo da carga completa nesta versão e a latência entre uma mudança real no portal e sua exibição na tela ainda precisam de medição.
+- **Consistência da origem.** A paginação remota é numérica e o total pode variar durante a leitura. A sobreposição e a chave única ajudam a recuperar mudanças no corte. Uma reconciliação periódica poderia aumentar a cobertura. A interpretação de fuso de `atualizado_desde` no servidor e a janela efetiva do rate limit ainda precisam de validação adicional.
+
+## Onde está o código
+
+| Caminho | Conteúdo |
+| --- | --- |
+| [`backend/collector.py`](backend/collector.py) | Paginação, checkpoint, fila e gravação das entregas. |
+| [`backend/portal.py`](backend/portal.py) | Sessão, requisições e intervalo de espera. |
+| [`backend/api.py`](backend/api.py) | Rotas de listagem, detalhes, prioridade e status. |
+| [`backend/storage.py`](backend/storage.py) | Conexão, migração e persistência da saúde do portal. |
+| [`frontend/src/`](frontend/src/) | Interface, componentes e atualização periódica. |
+| [`compose.yaml`](compose.yaml) · [`compose.test.yaml`](compose.test.yaml) | Ambiente local e ambiente isolado de testes. |

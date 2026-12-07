@@ -31,10 +31,10 @@ export function DeliveryTable({deliveries, selectedCode, onSelect}: Props) {
                   {item.codigo_rastreio}
                 </button>
               </td>
-              <td>{item.nota_fiscal}</td>
-              <td>{item.destinatario.nome}</td>
-              <td>{item.destinatario.cidade}/{item.destinatario.uf}</td>
-              <td>{formatLabel(item.status)}</td>
+              <td>{item.nota_fiscal ?? "—"}</td>
+              <td>{item.destinatario.nome?.trim() || (item.detalhe_pendente ? "Em coleta" : "—")}</td>
+              <td>{[item.destinatario.cidade, item.destinatario.uf].filter(Boolean).join("/") || "—"}</td>
+              <td>{item.status ? formatLabel(item.status) : "—"}</td>
               <td className="whitespace-nowrap">{formatDate(item.atualizado_em)}</td>
             </tr>
           ))}
