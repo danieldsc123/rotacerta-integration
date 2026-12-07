@@ -11,21 +11,81 @@ run_tests() (
   "${compose_test[@]}" run --rm --build --no-deps tests
 )
 
-start() {
+ensure_env() {
   if [[ ! -f .env ]]; then
     cp -n .env.example .env
     printf '%s\n' 'Preencha PORTAL_USER e PORTAL_PASSWORD no .env e execute o comando novamente.' >&2
     return 1
   fi
+}
+
+start() {
+  ensure_env
   docker compose up -d --build --wait
   docker compose ps
   printf '\n%s\n' 'Interface em http://localhost:8080. Ctrl+C fecha apenas os logs.'
   docker compose logs --tail 30 -f collector
 }
 
+rehearse() (
+  ensure_env
+  port="${ROTACERTA_ENSAIO_PORTA:-8081}"
+  url="http://127.0.0.1:$port"
+  if curl -s --max-time 1 -o /dev/null "$url/"; then
+    printf 'A porta %s está em uso. Escolha outra com ROTACERTA_ENSAIO_PORTA.\n' "$port" >&2
+    exit 1
+  fi
+
+  project="rotacerta-ensaio-$(date +%Y%m%d-%H%M%S)-$$"
+  compose_rehearsal=(docker compose -p "$project")
+  resume_main=false
+
+  cleanup() {
+    result=$?
+    trap - EXIT
+    printf '\nEncerrando o ensaio. O volume %s_data será mantido.\n' "$project"
+    docker rm -f "$project-web" >/dev/null 2>&1 || true
+    if "${compose_rehearsal[@]}" down; then
+      if [[ "$resume_main" == true ]] && ! docker compose start collector; then
+        printf '%s\n' 'Não foi possível retomar o coletor principal.' >&2
+        result=1
+      fi
+    else
+      printf '%s\n' 'A limpeza ficou pendente. Confira os contêineres antes de retomar o coletor principal.' >&2
+      result=1
+    fi
+    exit "$result"
+  }
+
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  "${compose_rehearsal[@]}" build collector api web
+  "${compose_rehearsal[@]}" up -d --wait db api
+  "${compose_rehearsal[@]}" run -d --name "$project-web" --no-deps -p "127.0.0.1:$port:80" web
+
+  if ! curl -fs --retry 5 --retry-all-errors --max-time 10 "$url/api/entregas" |
+      grep -Eq '"total"[[:space:]]*:[[:space:]]*0([,}])'; then
+    printf '%s\n' 'A API do ensaio não confirmou uma base vazia.' >&2
+    exit 1
+  fi
+
+  printf '\nBase vazia confirmada. Abra %s e mostre 0 entregas.\n' "$url"
+  printf '%s' 'Pressione Enter para iniciar a coleta ou Ctrl+C para encerrar o ensaio. '
+  read -r
+  if [[ -n "$(docker compose ps -q --status running collector)" ]]; then
+    resume_main=true
+    docker compose stop collector
+  fi
+  "${compose_rehearsal[@]}" up -d --no-deps collector
+  printf '\n%s\n' 'Coleta iniciada. Ctrl+C encerra o ensaio e retoma o coletor principal, se ele estava ativo.'
+  "${compose_rehearsal[@]}" logs --tail 30 -f collector
+)
+
 case "${1:-start}" in
   start) start ;;
   test) run_tests ;;
   --test) run_tests; start ;;
-  *) printf 'Uso: %s [start|test|--test]\n' "$0" >&2; exit 2 ;;
+  ensaio) rehearse ;;
+  *) printf 'Uso: %s [start|test|--test|ensaio]\n' "$0" >&2; exit 2 ;;
 esac
